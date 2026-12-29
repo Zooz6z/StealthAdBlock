@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Stealth AdBlock</string>
+    <string name="xposed_description">مانع إعلانات متخفي مستقل: حجب DNS، إخفاء بانرات الإعلانات، تخطي كاشف مانع الإعلانات في WebView، وتعطيل إعلانات شاومي بالروت بدون VPN.</string>
+</resources>

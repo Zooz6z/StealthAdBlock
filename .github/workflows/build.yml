@@ -1,0 +1,103 @@
+name: Build StealthAdBlock APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Prepare CI logs directory
+        run: mkdir -p ci_logs
+
+      - name: Compile Release Kotlin & Android
+        id: compile_release
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          gradle :app:compileReleaseKotlin --continue --stacktrace --no-daemon 2>&1 | tee ci_logs/01-compile.log
+
+      - name: Assemble Release APK
+        id: assemble_release
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          gradle :app:assembleRelease --continue --stacktrace --no-daemon 2>&1 | tee ci_logs/02-assemble.log
+
+      - name: Verify APK Output
+        id: verify_apk
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          if [ -f "$APK_PATH" ]; then
+            cp "$APK_PATH" "StealthAdBlock-v1.0.0.apk"
+            ls -lh "StealthAdBlock-v1.0.0.apk" | tee ci_logs/03-verify.log
+          else
+            echo "ERROR: Expected APK not found at $APK_PATH" | tee ci_logs/03-verify.log
+            exit 1
+          fi
+
+      - name: Publish APK to GitHub Release
+        id: publish_release
+        if: always() && steps.verify_apk.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v1.0.0"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" StealthAdBlock-v1.0.0.apk --clobber
+          else
+            gh release create "$TAG" StealthAdBlock-v1.0.0.apk \
+              --title "StealthAdBlock v1.0.0 (Standalone)" \
+              --notes "Standalone StealthAdBlock extracted from HyperGlass Suite: InetAddress DNS sinkhole, Ad SDK view collapse, WebView anti-adblock bypass, Root Private DNS switcher (AdGuard/Mullvad/ControlD), and HyperOS msa/analytics ad disabler."
+          fi
+
+      - name: Consolidated Error Summary
+        if: always()
+        run: |
+          echo "## CI Build Summary" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Step | Outcome |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| --- | --- |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Compile Release | ${{ steps.compile_release.outcome }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Assemble Release | ${{ steps.assemble_release.outcome }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Verify APK | ${{ steps.verify_apk.outcome }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| Publish Release | ${{ steps.publish_release.outcome }} |" >> "$GITHUB_STEP_SUMMARY"
+
+          for step_log in "compile_release:ci_logs/01-compile.log" "assemble_release:ci_logs/02-assemble.log" "verify_apk:ci_logs/03-verify.log"; do
+            NAME="${step_log%%:*}"
+            FILE="${step_log##*:}"
+            if [ -f "$FILE" ] && grep -qiE "FAILURE:|error:|e: file://|ERROR:" "$FILE"; then
+              echo "" >> "$GITHUB_STEP_SUMMARY"
+              echo "### Errors in $NAME" >> "$GITHUB_STEP_SUMMARY"
+              echo '```' >> "$GITHUB_STEP_SUMMARY"
+              grep -iE "FAILURE:|error:|e: file://|ERROR:|Caused by:" "$FILE" | head -n 40 >> "$GITHUB_STEP_SUMMARY"
+              echo '```' >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+
+          if [ "${{ steps.compile_release.outcome }}" != "success" ] || \
+             [ "${{ steps.assemble_release.outcome }}" != "success" ] || \
+             [ "${{ steps.verify_apk.outcome }}" != "success" ]; then
+            exit 1
+          fi
